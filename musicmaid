@@ -36,7 +36,7 @@ COVER_ANIMATED_EFFORT=4 # libwebp method 0-6
 COVER_ANIMATED_FPS=15
 
 # --- GLOBAL VARIABLES ---
-typeset _MKDIR_LAST_CREATED="" SRC_DIR="" LOSSY_DIR="" LOSSLESS_DIR="" TMP_FILES=$(mktemp /tmp/mm_tmp_files.XXXXXX)
+typeset _MKDIR_LAST_CREATED="" SRC_DIR="" LOSSY_DIR="" LOSSLESS_DIR="" TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/musicmaid.XXXXXX")
 
 
 # ===================
@@ -138,8 +138,7 @@ print_success() { _print_color "$COLOR_SUCCESS" "[OKI]" "$@"; }
 print_info() { _print_color "$COLOR_INFO" "[INF]" "$@"; }
 print_error() { { _print_color "$COLOR_ERROR" "[ERR]" "$@"; } >&2; }
 
-add_tmp_file() { print "$1" >> "$TMP_FILES"; }
-_cleanup_tmp_files() { xargs -I{} sh -c 'rm -f "{}"' < "$TMP_FILES"; rm -f "$TMP_FILES"; }
+_cleanup_tmp_files() { [[ -d $TMP_DIR ]] && rm -rf -- "$TMP_DIR"; }
 
 # Caches the last created directory to avoid multiple mkdir calls for the same path.
 # Usage: mkdir_cache "directory"
@@ -173,7 +172,7 @@ parse_parameters() {
     v=opt_keep_va     -keep-va=opt_keep_va \
     c=opt_cover       -cover=opt_cover \
     e=opt_env         -env=opt_env \
-    2>/dev/null || { print_error "Unknown option: $1"; exit 1; }
+    || { print_error "Invalid options. Use '-h' or '--help' to see how to use this script"; exit 1; }
 
   (( ${#opt_help} )) && { print_help; exit 0; }
   (( ${#opt_lossy} )) && CONV_LOSSY=1
@@ -195,7 +194,7 @@ parse_parameters() {
   (( $# > 0 && (CONV_LOSSLESS || CP_LOSSLESS) )) && { LOSSLESS_DIR=$1; shift; }
   (( $# > 0 )) && { print_error "Too many arguments"; exit 1; }
 
-  if (( CONV_LOSSY || CONV_LOSSLESS || CP_LOSSY || CP_LOSSLESS || RIP_CD || COVER_PROCESS )) && \
+  if (( CONV_LOSSY || CONV_LOSSLESS || CP_LOSSY || CP_LOSSLESS || RIP_CD || RIP_MULTI_CD || COVER_PROCESS )) && \
      [[ -z $SRC_DIR || ! -d $SRC_DIR ]]; then
     print_error "Missing or invalid source directory"
     exit 1
@@ -291,8 +290,8 @@ convert_parallel() {
 convert_lossy() {
   ! check_dependency ENCODER_LOSSY parallel && { print_info "Skipping LOSSY conversion due to missing dependencies"; return 1; }
   
-  local target_path file_list=$(mktemp /tmp/mm_lossy.XXXXXX)
-  add_tmp_file "$file_list"
+  local target_path file_list=$TMP_DIR/lossy.list
+  : > "$file_list"
   local ext_pattern="(wav|${(j:|:)LIB_FORMAT_LOSSLESS})"
 
   for file in $SRC_DIR**/*.(#i)${~ext_pattern}(.); do
@@ -316,8 +315,8 @@ convert_lossy() {
 convert_lossless() {
   ! check_dependency ENCODER_LOSSLESS parallel && { print_info "Skipping LOSSLESS conversion due to missing dependencies"; return 1; }
 
-  local target_path file_list=$(mktemp /tmp/mm_lossless.XXXXXX)
-  add_tmp_file "$file_list"
+  local target_path file_list=$TMP_DIR/lossless.list
+  : > "$file_list"
 
   for file in $SRC_DIR**/*.(#i)wav(.); do
     local lossless_found=0
@@ -397,8 +396,7 @@ copy_files() {
 
 rip_cd() {
   ! check_dependency abcde && { print_info "Skipping CD rip due to missing dependencies"; return 1; }
-  local conf_file=$(mktemp /tmp/mm_abcde.XXXXXX.conf)
-  add_tmp_file "$conf_file"
+  local conf_file=$TMP_DIR/abcde.conf
   write_abcde_conf "$conf_file"
 
   print_info "Ripping CD to \"${SRC_DIR}${RIP_CD_FOLDER}\" ..."
@@ -410,8 +408,7 @@ rip_cd() {
 
 rip_multi_cd() {
   ! check_dependency abcde && { print_info "Skipping multi CD rip due to missing dependencies"; return 1; }
-  local conf_file=$(mktemp /tmp/mm_abcde.XXXXXX.conf)
-  add_tmp_file "$conf_file"
+  local conf_file=$TMP_DIR/abcde.conf
   write_abcde_conf "$conf_file"
 
   print_info "Ripping CDs to \"${SRC_DIR}${RIP_CD_FOLDER}\" ..."
@@ -458,8 +455,7 @@ EOF
 
 cover_processor() {
   ! check_dependency magick && { print_info "Skipping cover processing due to missing dependencies"; return 1; }
-  local tmp_image=$(mktemp /tmp/mm_cover.XXXXXX.jpg)
-  add_tmp_file "$tmp_image"
+  local tmp_image=$TMP_DIR/cover.jpg
 
   local file cover thumb info
   local -a meta
@@ -510,12 +506,11 @@ animated_cover_processor() {
   (( ${#files} )) || return 0
 
   local -x VF="libplacebo=extra_opts=preset=high_quality:w='min(${COVER_DIM_ANIMATED},iw)':h='min(${COVER_DIM_ANIMATED},ih)':force_original_aspect_ratio=decrease:downscaler=lanczos:fps=${COVER_ANIMATED_FPS},format=bgra"
-  export TMP_FILES COLOR_INFO COLOR_ERROR COLOR_RESET COVER_ANIMATED_QUALITY COVER_ANIMATED_EFFORT
+  export TMP_DIR COLOR_INFO COLOR_ERROR COLOR_RESET COVER_ANIMATED_QUALITY COVER_ANIMATED_EFFORT
 
   local job='
     file={}
-    tmp=$(mktemp /tmp/mm_cover.XXXXXX.webp)
-    print -r -- "$tmp" >> "$TMP_FILES"
+    tmp=$(mktemp "$TMP_DIR/cover.XXXXXX.webp")
     printf "%b" "${COLOR_INFO}[INF]${COLOR_RESET} Converting animated cover \"$file\"\n"
     if ffmpeg -nostdin -hide_banner -loglevel error -y -hwaccel vaapi -i "$file" -an \
          -vf "$VF" -vcodec libwebp_anim -lossless 0 -compression_level "$COVER_ANIMATED_EFFORT" \

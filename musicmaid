@@ -25,11 +25,15 @@ RIP_MULTI_CD=0
 RIP_CD_FOLDER="mm_cd_rip"
 KEEP_VA=0
 COVER_PROCESS=0
+COVER_MAX_BYTES=716800 # maximum size of cover.jpg
 COVER_CONVERT_QUALITY=90
-COVER_CROP=(-gravity center -crop 1:1 +repage)
+COVER_CONVERT_QUALITY_THUMB=75
 COVER_DIM="1500x1500"
-COVER_DIM_THUMB="100x100"
-COVER_DIM_ANIMATED="700" # width in pixels
+COVER_DIM_THUMB="110x110"
+COVER_DIM_ANIMATED="720" # width in pixels
+COVER_ANIMATED_QUALITY=95
+COVER_ANIMATED_EFFORT=4 # libwebp method 0-6
+COVER_ANIMATED_FPS=15
 
 # --- GLOBAL VARIABLES ---
 typeset _MKDIR_LAST_CREATED="" SRC_DIR="" LOSSY_DIR="" LOSSLESS_DIR="" TMP_FILES=$(mktemp /tmp/mm_tmp_files.XXXXXX)
@@ -457,42 +461,56 @@ cover_processor() {
   local tmp_image=$(mktemp /tmp/mm_cover.XXXXXX.jpg)
   add_tmp_file "$tmp_image"
 
-  for file in $SRC_DIR**/(#i)cover*.(png|jpg|jpeg|webp)(.); do
-    [[ ${(L)${file:t:r}} == *_thumb ]] && continue
+  local file cover thumb info
+  local -a meta
+  local -i max_w=${COVER_DIM%x*} max_h=${COVER_DIM#*x}
+  local -a COVER_CROP=(-gravity center -crop 1:1 +repage)
+  local -a cover_opts=(-resize "${COVER_DIM}>" -strip -interlace none -quality $COVER_CONVERT_QUALITY)
+
+  for file in $SRC_DIR**/(#i)cover.(png|jpg|jpeg|webp)(.); do
     [[ ${(L)${file:e}} == webp ]] && [[ -e ${file:r}.mp4 ]] && continue
 
-    if [[ ! -e ${file:r}_thumb.jpg ]]; then
-      print_info "Creating thumbnail" "\"${file:r}_thumb.jpg\""
-      magick "$file" "${COVER_CROP[@]}" -thumbnail "${COVER_DIM_THUMB}>" "$tmp_image"
-      cp "$tmp_image" "${file:r}_thumb.jpg"
+    cover=${file:h}/cover.jpg
+    thumb=${file:h}/cover.thumb.jpg
+    info=$(magick identify -format '%w %h %B %[interlace]\n' "${file}[0]" 2>/dev/null)
+    meta=( ${=info} )
+
+    if [[ ${(L)${file:e}} != (jpg|jpeg) ]] || (( ${#meta} < 4 )) || [[ ${meta[4]} != None ]] || \
+       (( meta[1] != meta[2] || meta[1] > max_w || meta[2] > max_h || meta[3] > COVER_MAX_BYTES )); then
+      print_info "Processing cover" "\"$file\""
+      magick "${file}[0]" "${COVER_CROP[@]}" "${cover_opts[@]}" "$tmp_image" || { print_error "Failed to process cover" "\"$file\""; continue; }
+      
+      if (( $(stat -c %s "$tmp_image") > COVER_MAX_BYTES )); then
+        magick "${file}[0]" "${COVER_CROP[@]}" "${cover_opts[@]}" -define jpeg:extent=$COVER_MAX_BYTES "$tmp_image" || { print_error "Failed to process cover" "\"$file\""; continue; }
+      fi
+      
+      cp "$tmp_image" "$cover" || continue
+      [[ $cover != $file ]] && rm -f "$file"
+    elif [[ $cover != $file ]]; then
+      mv "$file" "$cover" || continue
     fi
 
-    case ${(L)${file:e}} in
-      png|webp)
-        print_info "Converting cover" "\"$file\""
-        magick "$file" "${COVER_CROP[@]}" -resize "${COVER_DIM}>" -strip -quality $COVER_CONVERT_QUALITY "$tmp_image"
-        cp "$tmp_image" "${file:r}.jpg"
-        rm -f "$file"
-        ;;
-      jpg|jpeg)
-        print_info "Resizing cover" "\"$file\""
-        local -a magick_opts=(-resize "${COVER_DIM}>" -strip)
-        (( $(wc -c < "$file") > 1048576 )) && magick_opts+=(-quality $COVER_CONVERT_QUALITY)
-        magick "$file" "${COVER_CROP[@]}" "${magick_opts[@]}" "$tmp_image"
-        cp "$tmp_image" "$file"
-        ;;
-    esac
+    if [[ ! -e $thumb || $cover -nt $thumb ]]; then
+      print_info "Creating thumbnail" "\"$thumb\""
+      magick "$cover" "${COVER_CROP[@]}" -thumbnail "${COVER_DIM_THUMB}>" -colorspace Gray -strip -interlace none -quality $COVER_CONVERT_QUALITY_THUMB "$tmp_image" \
+        && cp "$tmp_image" "$thumb" || print_error "Failed to create thumbnail" "\"$thumb\""
+    fi
   done
 }
 
 animated_cover_processor() {
   ! check_dependency ffmpeg parallel && { print_info "Skipping animated cover processing due to missing dependencies"; return 1; }
 
-  local -a files=( $SRC_DIR**/(#i)cover*.mp4(.) )
+  local file out
+  local -a files
+  for file in $SRC_DIR**/(#i)cover(|.animated).mp4(.); do
+    out=${file:h}/cover.animated.webp
+    [[ -e $out && ! $file -nt $out ]] || files+=( "$file" )
+  done
   (( ${#files} )) || return 0
 
-  local -x VF="libplacebo=extra_opts=preset=high_quality:w='min(${COVER_DIM_ANIMATED},iw)':h='min(${COVER_DIM_ANIMATED},ih)':force_original_aspect_ratio=decrease:downscaler=lanczos:fps=15,format=bgra"
-  export TMP_FILES COLOR_INFO COLOR_ERROR COLOR_RESET
+  local -x VF="libplacebo=extra_opts=preset=high_quality:w='min(${COVER_DIM_ANIMATED},iw)':h='min(${COVER_DIM_ANIMATED},ih)':force_original_aspect_ratio=decrease:downscaler=lanczos:fps=${COVER_ANIMATED_FPS},format=bgra"
+  export TMP_FILES COLOR_INFO COLOR_ERROR COLOR_RESET COVER_ANIMATED_QUALITY COVER_ANIMATED_EFFORT
 
   local job='
     file={}
@@ -500,9 +518,9 @@ animated_cover_processor() {
     print -r -- "$tmp" >> "$TMP_FILES"
     printf "%b" "${COLOR_INFO}[INF]${COLOR_RESET} Converting animated cover \"$file\"\n"
     if ffmpeg -nostdin -hide_banner -loglevel error -y -hwaccel vaapi -i "$file" -an \
-         -vf "$VF" -vcodec libwebp_anim -lossless 0 -compression_level 6 \
-         -quality 92 -loop 0 "$tmp"; then
-      cp "$tmp" "${file:r}.webp"
+         -vf "$VF" -vcodec libwebp_anim -lossless 0 -compression_level "$COVER_ANIMATED_EFFORT" \
+         -quality "$COVER_ANIMATED_QUALITY" -loop 0 "$tmp"; then
+      cp "$tmp" "${file:h}/cover.animated.webp"
     else
       printf "%b" "${COLOR_ERROR}[ERR]${COLOR_RESET} Failed to convert animated cover \"$file\"\n" >&2
     fi

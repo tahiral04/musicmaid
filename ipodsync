@@ -1,6 +1,8 @@
 #!/bin/zsh
 
 IPOD="/run/media/$USER/LISDEN"
+IPOD_MUISIC="$IPOD/Music/"
+IPOD_PLAYLISTS="$IPOD/Playlists/"
 MUSIC="$HOME/Music/ipod/"
 PLAYLISTS="$HOME/Music/Playlists/ipod/"
 
@@ -10,10 +12,17 @@ if [[ ! -d "$IPOD" ]]; then
 fi
 
 echo "Syncing music files to iPod..."
-rsync -rtvPh --modify-window=1 --size-only --delete "$MUSIC" "$IPOD/music/"
+rsync -rtvPh --modify-window=1 --size-only --delete "$MUSIC" "$IPOD_MUISIC"
+
+echo "Preparing playlist files..."
+playlist-adaptor
 
 echo "Syncing playlist files..."
-rsync -rtvPh --modify-window=1 --size-only --delete "$PLAYLISTS" "$IPOD/Playlists/"
+rsync -rtvPh --modify-window=1 --size-only --delete "$PLAYLISTS" "$IPOD_PLAYLISTS"
+
+echo "Running iPod database update..."
+cd "$IPOD"
+"$HOME/customBuilds/rockbox-4.0/build-dbtool-mini2g/database.ipodmini2g"
 
 sync
 echo "Sync complete."
